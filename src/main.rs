@@ -92,7 +92,8 @@ Cover server (`navidrome-discord-rpc serve-covers`) reads only:
 /// so no public Navidrome endpoint or extra infrastructure is needed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum CoverMode {
-    /// No cover art. The default, and a fully supported way to run.
+    /// Use public MusicBrainz metadata and Cover Art Archive artwork instead
+    /// of asking Navidrome for an image.
     Off,
     /// Navidrome serves the artwork itself — workable only when Navidrome is
     /// publicly reachable, whether through its own `BaseUrl` or through an
@@ -1725,10 +1726,8 @@ fn main() {
     println!("  User: {}", config.username);
     println!("  Poll interval: {}s", config.poll_interval);
     println!("  Discord client_id: {}", config.client_id);
-    // Being honest here: without this, covers silently never appear, which
-    // looks exactly like a broken feature. A first run with nothing configured
-    // gets a hint; a run where covers were requested but cannot work gets a
-    // warning.
+    // Report the selected artwork source, and warn only when server mode has
+    // no public origin to serve images through.
     let (severity, cover_line) = cover_status(config.cover_mode, config.public_url.as_deref());
     match severity {
         CoverStatus::Info => println!("  {}", cover_line),
