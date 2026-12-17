@@ -2,7 +2,7 @@
 name = "navidrome-discord-rpc"
 version = "1.1.0"
 edition = "2024"
-rust-version = "1.85"
+rust-version = "1.88"
 description = "Show the track currently playing on Navidrome as Discord Rich Presence"
 license = "AGPL-3.0-or-later"
 repository = "https://github.com/S4ntyC1t/navidrome-discord-rpc"
