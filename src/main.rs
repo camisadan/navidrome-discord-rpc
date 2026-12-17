@@ -583,16 +583,22 @@ fn musicbrainz_release_group_id(body: &Value, track: &NowPlaying) -> Option<Stri
         return None;
     }
 
-    let artist_credit = result["artist-credit"].as_array()?;
-    let mut credited_artist = String::new();
-    for part in artist_credit {
-        if let Some(name) = part["name"].as_str() {
-            credited_artist.push_str(name);
-        }
-        if let Some(join_phrase) = part["joinphrase"].as_str() {
-            credited_artist.push_str(join_phrase);
-        }
-    }
+    let credited_artist = result["artist-credit-phrase"]
+        .as_str()
+        .map(str::to_string)
+        .or_else(|| {
+            let artist_credit = result["artist-credit"].as_array()?;
+            let mut phrase = String::new();
+            for part in artist_credit {
+                if let Some(name) = part["name"].as_str() {
+                    phrase.push_str(name);
+                }
+                if let Some(join_phrase) = part["joinphrase"].as_str() {
+                    phrase.push_str(join_phrase);
+                }
+            }
+            Some(phrase)
+        })?;
     if !credited_artist
         .to_lowercase()
         .contains(&track.artist.trim().to_lowercase())
@@ -2350,10 +2356,7 @@ mod tests {
                 "id": "48140466-cff6-3222-bd55-63c27e43190d",
                 "score": 100,
                 "title": track.album,
-                "artist-credit": [{
-                    "name": track.artist,
-                    "joinphrase": ""
-                }]
+                "artist-credit-phrase": track.artist
             }]
         });
         assert_eq!(
@@ -2366,7 +2369,7 @@ mod tests {
                 "id": "48140466-cff6-3222-bd55-63c27e43190d",
                 "score": 100,
                 "title": track.album,
-                "artist-credit": [{"name": "Someone Else", "joinphrase": ""}]
+                "artist-credit-phrase": "Someone Else"
             }]
         });
         assert_eq!(musicbrainz_release_group_id(&wrong_artist, &track), None);
