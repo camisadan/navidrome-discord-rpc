@@ -11,6 +11,70 @@ track title, artist, album and a live progress bar.
    01:12 ──────────────── 03:32
 ```
 
+## Docker deployment
+
+Requires Docker Engine with the Docker Compose plugin. Discord's desktop client must be running on the same Linux host as Docker; this container is not a headless Discord bot.
+
+
+The image builds the existing Rust binary; it does not modify the application.
+The Compose file runs the bridge and includes an optional cover-server service.
+
+Discord must be running on the **same Linux host** as Docker. The container
+mounts the host user's runtime directory read-only so the bridge can reach
+Discord's `discord-ipc-N` socket. Set `PUID`, `PGID` and
+`XDG_RUNTIME_DIR` in `.env` to match that desktop session. This is not a
+headless Discord integration.
+
+```bash
+cp .env.example .env
+nano .env
+```
+
+Set `NAVIDROME_USER` and `NAVIDROME_PASSWORD`, then make sure `PUID`, `PGID`
+and `XDG_RUNTIME_DIR` match the Linux desktop session running Discord. For
+example, check them on the host with:
+
+```bash
+id
+printf '%s\\n' "$XDG_RUNTIME_DIR"
+```
+
+Build the image and start the bridge in the background:
+
+```bash
+docker compose up -d --build
+```
+
+Check its output with:
+
+```bash
+docker compose logs -f bridge
+```
+
+The default Compose service connects to Navidrome at
+`http://host.docker.internal:4533`. Change `NAVIDROME_URL` in `.env` if
+Navidrome is elsewhere. The container uses the host gateway mapping provided
+in the Compose file, so this default also works on Linux.
+
+### Cover server
+
+To run the optional artwork server, set `COVER_MODE=server` and
+`NAVIDROME_PUBLIC_URL` in `.env`, then start the covers profile:
+
+```bash
+docker compose --profile covers up -d --build
+```
+
+The cover server is published on `127.0.0.1:4534`; put your tunnel or reverse
+proxy in front of that port and point `NAVIDROME_PUBLIC_URL` at its public
+HTTPS origin. The bridge service itself does not publish any ports.
+
+To stop the stack:
+
+```bash
+docker compose down
+```
+
 ## How it works
 
 The program polls Navidrome's Subsonic API (`/rest/getNowPlaying`) on a short
@@ -76,47 +140,6 @@ NAVIDROME_PASSWORD=your_password \
 
 `--help` prints the environment variables it reads, `--version` prints the
 build version. Both exit before touching the network.
-
-## Docker
-
-The image builds the existing Rust binary; it does not modify the application.
-The Compose file runs the bridge and includes an optional cover-server service.
-
-Discord must be running on the **same Linux host** as Docker. The container
-mounts the host user's runtime directory read-only so the bridge can reach
-Discord's `discord-ipc-N` socket. Set `PUID`, `PGID` and
-`XDG_RUNTIME_DIR` in `.env` to match that desktop session. This is not a
-headless Discord integration.
-
-```bash
-cp .env.example .env
-# Edit .env with your Navidrome credentials and runtime directory.
-docker compose up -d --build
-```
-
-The default Compose service connects to Navidrome at
-`http://host.docker.internal:4533`. Change `NAVIDROME_URL` in `.env` if
-Navidrome is elsewhere. The container uses the host gateway mapping provided
-in the Compose file, so this default also works on Linux.
-
-### Cover server
-
-To run the optional artwork server, set `COVER_MODE=server` and
-`NAVIDROME_PUBLIC_URL` in `.env`, then start the covers profile:
-
-```bash
-docker compose --profile covers up -d --build
-```
-
-The cover server is published on `127.0.0.1:4534`; put your tunnel or reverse
-proxy in front of that port and point `NAVIDROME_PUBLIC_URL` at its public
-HTTPS origin. The bridge service itself does not publish any ports.
-
-To stop the stack:
-
-```bash
-docker compose down
-```
 
 ## Configuration
 
