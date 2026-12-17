@@ -1,0 +1,36 @@
+services:
+  navidrome-discord-rpc:
+    build: .
+    image: navidrome-discord-rpc:local
+    container_name: navidrome-discord-rpc
+    restart: unless-stopped
+    user: "${PUID:-1000}:${PGID:-1000}"
+    environment:
+      XDG_RUNTIME_DIR: ${XDG_RUNTIME_DIR:-/run/user/1000}
+      NAVIDROME_URL: ${NAVIDROME_URL:-http://host.docker.internal:4533}
+      NAVIDROME_USER: ${NAVIDROME_USER:?Set NAVIDROME_USER in .env}
+      NAVIDROME_PASSWORD: ${NAVIDROME_PASSWORD:?Set NAVIDROME_PASSWORD in .env}
+      COVER_MODE: ${COVER_MODE:-off}
+      NAVIDROME_PUBLIC_URL: ${NAVIDROME_PUBLIC_URL:-}
+      DISCORD_CLIENT_ID: ${DISCORD_CLIENT_ID:-}
+      POLL_INTERVAL: ${POLL_INTERVAL:-1}
+    volumes:
+      - ${XDG_RUNTIME_DIR:-/run/user/1000}:${XDG_RUNTIME_DIR:-/run/user/1000}:ro
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+
+  covers:
+    build: .
+    image: navidrome-discord-rpc:local
+    container_name: navidrome-discord-covers
+    command: ["serve-covers"]
+    profiles: ["covers"]
+    restart: unless-stopped
+    user: "${PUID:-1000}:${PGID:-1000}"
+    environment:
+      NAVIDROME_URL: ${NAVIDROME_URL:-http://host.docker.internal:4533}
+      COVERS_LISTEN: 0.0.0.0:4534
+    ports:
+      - "127.0.0.1:4534:4534"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
