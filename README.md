@@ -13,17 +13,14 @@ track title, artist, album and a live progress bar.
 
 ## Docker deployment
 
-Requires Docker Engine with the Docker Compose plugin. Discord's desktop client must be running on the same Linux host as Docker; this container is not a headless Discord bot.
-
-
-The image builds the existing Rust binary; it does not modify the application.
-The Compose file runs the bridge and includes an optional cover-server service.
-
-Discord must be running on the **same Linux host** as Docker. The container
+Requires Docker Engine with the Docker Compose plugin. The image builds the
+existing Rust binary without modifying the application. Discord's desktop
+client must be running on the **same Linux host** as Docker; the container
 mounts the host user's runtime directory read-only so the bridge can reach
-Discord's `discord-ipc-N` socket. Set `PUID`, `PGID` and
-`XDG_RUNTIME_DIR` in `.env` to match that desktop session. This is not a
-headless Discord integration.
+Discord's `discord-ipc-N` socket. This is not a headless Discord bot.
+
+Set `PUID`, `PGID` and `XDG_RUNTIME_DIR` in `.env` to match that desktop
+session.
 
 ```bash
 cp .env.example .env
