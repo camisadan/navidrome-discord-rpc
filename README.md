@@ -33,7 +33,7 @@ example, check them on the host with:
 
 ```bash
 id
-printf '%s\\n' "$XDG_RUNTIME_DIR"
+printf '%s\n' "$XDG_RUNTIME_DIR"
 ```
 
 Build the image and start the bridge in the background:
