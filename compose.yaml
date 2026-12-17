@@ -1,7 +1,7 @@
 services:
   navidrome-discord-rpc:
     build: .
-    image: navidrome-discord-rpc:local
+    image: ghcr.io/camisadan/navidrome-discord-rpc:latest
     container_name: navidrome-discord-rpc
     restart: unless-stopped
     user: "${PUID:-1000}:${PGID:-1000}"
@@ -21,7 +21,7 @@ services:
 
   covers:
     build: .
-    image: navidrome-discord-rpc:local
+    image: ghcr.io/camisadan/navidrome-discord-rpc:latest
     container_name: navidrome-discord-covers
     command: ["serve-covers"]
     profiles: ["covers"]
