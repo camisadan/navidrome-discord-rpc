@@ -599,10 +599,9 @@ fn musicbrainz_release_group_id(body: &Value, track: &NowPlaying) -> Option<Stri
             }
             Some(phrase)
         })?;
-    if !credited_artist
-        .to_lowercase()
-        .contains(&track.artist.trim().to_lowercase())
-    {
+    let credited_artist = credited_artist.to_lowercase();
+    let requested_artist = track.artist.trim().to_lowercase();
+    if !credited_artist.contains(requested_artist.as_str()) {
         return None;
     }
 
