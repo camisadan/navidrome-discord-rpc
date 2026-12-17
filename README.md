@@ -10,6 +10,14 @@ playing on your Navidrome server.
 desktop client running on the same Linux host as Docker. This is not a
 headless Discord bot.
 
+With the default `COVER_MODE=off`, the bridge looks up album artwork using
+MusicBrainz and the Cover Art Archive. It sends the playing track's artist and
+album names to MusicBrainz once when the track changes; no account or API key
+is needed. Lookups are matched against the album and artist, and are limited
+to one per second. If no confident match or cover is available, the presence
+simply has no image. Set `COVER_MODE=navidrome` or `COVER_MODE=server` to use
+Navidrome's own artwork instead.
+
 The published image is:
 
 ```text

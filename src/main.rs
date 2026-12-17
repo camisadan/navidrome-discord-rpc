@@ -15,11 +15,9 @@
 //! | `DISCORD_CLIENT_ID`    | no       | built-in application    |
 //! | `POLL_INTERVAL`        | no       | `1` (second)            |
 //!
-//! Cover art is opt-in: `COVER_MODE` names where the images come from
-//! (`navidrome` — Navidrome itself; `server` — the bundled `serve-covers`
-//! process), and both need `NAVIDROME_PUBLIC_URL` to be something Discord can
-//! reach. With no mode selected there are no covers, and the bridge says so
-//! once at startup rather than leaving a blank square to be puzzling over.
+//! With the default `COVER_MODE=off`, artwork is looked up through MusicBrainz
+//! and the Cover Art Archive. The `navidrome` and `server` modes use Navidrome's
+//! own artwork instead, with a public origin Discord can reach.
 //!
 //! Authentication uses the Subsonic token scheme (`t`/`s`), never `p=`: the
 //! password never leaves this process, so it can never end up in a URL, in the
@@ -76,7 +74,7 @@ Optional:
                        Discord fetches images from its own servers, so a
                        localhost URL is unreachable for it.
   COVER_MODE           Where cover art comes from (default off):
-                         off       no cover art at all
+                         off       MusicBrainz / Cover Art Archive fallback
                          navidrome Navidrome serves it — must be public
                          server    `serve-covers` serves it behind a tunnel
   DISCORD_CLIENT_ID    Override the built-in Discord Application ID
@@ -90,11 +88,8 @@ Cover server (`navidrome-discord-rpc serve-covers`) reads only:
 
 /// Where cover art comes from.
 ///
-/// Selected explicitly rather than inferred, so that "no covers" is a setting
-/// the operator made instead of a feature that quietly failed. The default
-/// needs no infrastructure whatsoever, which is the honest common case: Discord
-/// downloads presence images from its own servers, so *some* public endpoint
-/// is unavoidable — and most people have not set one up yet.
+/// The default uses public MusicBrainz metadata and Cover Art Archive images,
+/// so no public Navidrome endpoint or extra infrastructure is needed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum CoverMode {
     /// No cover art. The default, and a fully supported way to run.
@@ -147,24 +142,18 @@ fn cover_status(mode: CoverMode, public_url: Option<&str>) -> (CoverStatus, Stri
     match (mode, public_url) {
         (CoverMode::Off, None) => (
             CoverStatus::Info,
-            "Cover art: off — set COVER_MODE=navidrome (or server) and a public \
-             NAVIDROME_PUBLIC_URL to enable it"
-                .to_string(),
+            "Cover art: MusicBrainz / Cover Art Archive fallback".to_string(),
         ),
-        // The operator reached for the origin without turning the feature on:
-        // they clearly meant to have covers, so say plainly why there are none.
         (CoverMode::Off, Some(_)) => (
-            CoverStatus::Warning,
-            "Warning: NAVIDROME_PUBLIC_URL is set but COVER_MODE is off, so no \
-             covers will be shown — add COVER_MODE=navidrome or COVER_MODE=server"
+            CoverStatus::Info,
+            "Cover art: MusicBrainz / Cover Art Archive fallback (NAVIDROME_PUBLIC_URL ignored in off mode)"
                 .to_string(),
         ),
         (CoverMode::Navidrome, Some(public)) => (
             CoverStatus::Info,
             format!("Cover art: from Navidrome at {}", public),
         ),
-        // Not a warning: a Navidrome with a `BaseUrl` configured already hands
-        // back reachable URLs, so covers genuinely may work here.
+        // A Navidrome with a BaseUrl configured may already return public URLs.
         (CoverMode::Navidrome, None) => (
             CoverStatus::Info,
             "Cover art: from Navidrome itself — shown only if Navidrome is \
@@ -175,8 +164,6 @@ fn cover_status(mode: CoverMode, public_url: Option<&str>) -> (CoverStatus, Stri
             CoverStatus::Info,
             format!("Cover art: from the cover server at {}", public),
         ),
-        // Unambiguously broken: `server` mode exists because Navidrome is not
-        // exposed, so there is no fall-back URL that could possibly work.
         (CoverMode::Server, None) => (
             CoverStatus::Warning,
             "Warning: COVER_MODE=server but NAVIDROME_PUBLIC_URL is not set — \
@@ -561,23 +548,141 @@ fn public_image_url(raw: &str, public_url: Option<&str>, mode: CoverMode) -> Opt
     }
 }
 
-/// Resolves a cover image for a track.
+/// Escapes a value for a quoted Lucene search phrase.
+fn escape_lucene_phrase(value: &str) -> String {
+    let mut escaped = String::with_capacity(value.len());
+    for ch in value.chars() {
+        if "+-&|!(){}[]^\"~*?:\\/".contains(ch) {
+            escaped.push('\\');
+        }
+        escaped.push(ch);
+    }
+    escaped
+}
+
+/// MusicBrainz identifiers are UUIDs. Validate the response before using one
+/// to construct a URL that Discord will later fetch.
+fn is_valid_mbid(value: &str) -> bool {
+    value.len() == 36
+        && value.bytes().enumerate().all(|(index, byte)| match index {
+            8 | 13 | 18 | 23 => byte == b'-',
+            _ => byte.is_ascii_hexdigit(),
+        })
+}
+
+/// Finds a confident release-group match for a track's album and artist.
+fn musicbrainz_release_group_id(body: &Value, track: &NowPlaying) -> Option<String> {
+    let result = body["release-groups"].as_array()?.first()?;
+    if result["score"].as_u64().unwrap_or_default() < 90 {
+        return None;
+    }
+
+    let title = result["title"].as_str()?;
+    if !title.eq_ignore_ascii_case(track.album.trim()) {
+        return None;
+    }
+
+    let artist_credit = result["artist-credit"].as_array()?;
+    let mut credited_artist = String::new();
+    for part in artist_credit {
+        if let Some(name) = part["name"].as_str() {
+            credited_artist.push_str(name);
+        }
+        if let Some(join_phrase) = part["joinphrase"].as_str() {
+            credited_artist.push_str(join_phrase);
+        }
+    }
+    if !credited_artist
+        .to_lowercase()
+        .contains(&track.artist.trim().to_lowercase())
+    {
+        return None;
+    }
+
+    let mbid = result["id"].as_str()?;
+    is_valid_mbid(mbid).then(|| mbid.to_string())
+}
+
+/// Finds public album artwork through MusicBrainz and the Cover Art Archive.
 ///
-/// Returns `Ok(None)` when there is genuinely no artwork to show, and `Err`
-/// when the request failed — the caller logs the latter and stays quiet about
-/// the former.
-///
-/// `getAlbumInfo` takes an album **or song** id, so this keys off the track id
-/// we already hold rather than `albumId`, which the `nowPlaying` payload does
-/// not promise to carry. The URLs it returns (`/share/img/<JWT>`) are signed
-/// but **credential-free** — no username, no password, no token — which is
-/// exactly what may be handed to a third party like Discord.
-fn fetch_cover(client: &Client, config: &Config, track_id: &str) -> Result<Option<String>, String> {
-    // Covers off means the request is never made: the mode is the switch, so
-    // an operator who configured no public endpoint pays nothing per track
-    // instead of a wasted `getAlbumInfo` round-trip every time the song
-    // changes.
-    if config.cover_mode == CoverMode::Off || track_id.is_empty() {
+/// MusicBrainz requires no API key, but does require a useful User-Agent and
+/// no more than one request per second per client/IP. This function is only
+/// called once when the playing track changes; rapid skips are simply skipped.
+fn fetch_musicbrainz_cover(
+    client: &Client,
+    track: &NowPlaying,
+    last_lookup: &mut Option<Instant>,
+) -> Result<Option<String>, String> {
+    if track.artist.trim().is_empty() || track.album.trim().is_empty() {
+        return Ok(None);
+    }
+
+    if last_lookup
+        .as_ref()
+        .is_some_and(|last| last.elapsed() < Duration::from_secs(1))
+    {
+        return Ok(None);
+    }
+    *last_lookup = Some(Instant::now());
+
+    let query = format!(
+        "releasegroup:\"{}\" AND artist:\"{}\"",
+        escape_lucene_phrase(track.album.trim()),
+        escape_lucene_phrase(track.artist.trim())
+    );
+
+    let response = client
+        .get("https://musicbrainz.org/ws/2/release-group/")
+        .query(&[("query", query.as_str()), ("fmt", "json"), ("limit", "1")])
+        .send()
+        .map_err(|e| format!("MusicBrainz request failed: {}", e.without_url()))?;
+
+    if !response.status().is_success() {
+        return Err(format!("MusicBrainz returned HTTP {}", response.status()));
+    }
+
+    let text = response
+        .text()
+        .map_err(|e| format!("MusicBrainz response failed: {}", e.without_url()))?;
+    let body: Value = serde_json::from_str(&text)
+        .map_err(|e| format!("MusicBrainz returned invalid JSON: {}", e))?;
+
+    let Some(mbid) = musicbrainz_release_group_id(&body, track) else {
+        return Ok(None);
+    };
+
+    let cover_url = format!(
+        "https://coverartarchive.org/release-group/{}/front-500",
+        mbid
+    );
+    let response = client
+        .head(&cover_url)
+        .send()
+        .map_err(|e| format!("Cover Art Archive request failed: {}", e.without_url()))?;
+
+    if response.status().is_success() {
+        Ok(Some(cover_url))
+    } else if response.status().as_u16() == 404 {
+        Ok(None)
+    } else {
+        Err(format!("Cover Art Archive returned HTTP {}", response.status()))
+    }
+}
+
+/// Resolves cover art according to \`COVER_MODE\`. In the default \`off\` mode
+/// Navidrome's artwork endpoint is not called; metadata is matched against
+/// MusicBrainz and the image is served by the Cover Art Archive instead.
+fn fetch_cover(
+    client: &Client,
+    config: &Config,
+    track: &NowPlaying,
+    last_musicbrainz_lookup: &mut Option<Instant>,
+) -> Result<Option<String>, String> {
+    if config.cover_mode == CoverMode::Off {
+        return fetch_musicbrainz_cover(client, track, last_musicbrainz_lookup);
+    }
+
+    if track.track_id.is_empty() {
         return Ok(None);
     }
 
@@ -585,7 +690,7 @@ fn fetch_cover(client: &Client, config: &Config, track_id: &str) -> Result<Optio
         client,
         config,
         "getAlbumInfo",
-        &format!("id={}", encode_query(track_id)),
+        &format!("id={}", encode_query(&track.track_id)),
     )?;
 
     // Prefer the largest variant: it is a few hundred KB, and Discord
@@ -1600,7 +1705,14 @@ fn main() {
         }
     };
 
-    let client = match Client::builder().timeout(HTTP_TIMEOUT).build() {
+    let client = match Client::builder()
+        .user_agent(format!(
+            "navidrome-discord-rpc/{} (https://github.com/camisadan/navidrome-discord-rpc)",
+            env!("CARGO_PKG_VERSION")
+        ))
+        .timeout(HTTP_TIMEOUT)
+        .build()
+    {
         Ok(c) => c,
         Err(e) => {
             eprintln!("Failed to build HTTP client: {}", e);
@@ -1630,6 +1742,7 @@ fn main() {
     // Last error we printed, so a persistent failure is logged once instead of
     // once per poll (which at 1s would bury the journal in seconds).
     let mut last_error: Option<String> = None;
+    let mut last_musicbrainz_lookup: Option<Instant> = None;
 
     loop {
         match fetch_now_playing(&client, &config) {
@@ -1658,7 +1771,7 @@ fn main() {
                     .map(|c| c.track_key != track_key)
                     .unwrap_or(true);
                 let cover = if need_cover {
-                    match fetch_cover(&client, &config, &track.track_id) {
+                    match fetch_cover(&client, &config, &track, &mut last_musicbrainz_lookup) {
                         Ok(cover) => cover,
                         Err(e) => {
                             // Logged directly rather than through `report_error`:
@@ -2210,6 +2323,53 @@ mod tests {
         );
     }
 
+    // ---- External cover lookup -----------------------------------------
+
+    #[test]
+    fn lucene_phrases_escape_search_operators() {
+        assert_eq!(
+            escape_lucene_phrase("AC/DC: Live + Rare"),
+            "AC\\/DC\\: Live \\+ Rare"
+        );
+    }
+
+    #[test]
+    fn musicbrainz_ids_must_be_valid_uuids() {
+        assert!(is_valid_mbid("48140466-cff6-3222-bd55-63c27e43190d"));
+        assert!(!is_valid_mbid("not-a-mbid"));
+        assert!(!is_valid_mbid("48140466-cff6-3222-bd55-63c27e43190x"));
+    }
+
+    #[test]
+    fn musicbrainz_cover_matches_the_exact_album_and_artist() {
+        let track = playing_track();
+        let body = serde_json::json!({
+            "release-groups": [{
+                "id": "48140466-cff6-3222-bd55-63c27e43190d",
+                "score": 100,
+                "title": track.album,
+                "artist-credit": [{
+                    "name": track.artist,
+                    "joinphrase": ""
+                }]
+            }]
+        });
+        assert_eq!(
+            musicbrainz_release_group_id(&body, &track).as_deref(),
+            Some("48140466-cff6-3222-bd55-63c27e43190d")
+        );
+
+        let wrong_artist = serde_json::json!({
+            "release-groups": [{
+                "id": "48140466-cff6-3222-bd55-63c27e43190d",
+                "score": 100,
+                "title": track.album,
+                "artist-credit": [{"name": "Someone Else", "joinphrase": ""}]
+            }]
+        });
+        assert_eq!(musicbrainz_release_group_id(&wrong_artist, &track), None);
+    }
+
     // ---- Cover mode -----------------------------------------------------
 
     #[test]
@@ -2244,27 +2404,22 @@ mod tests {
     }
 
     #[test]
-    fn a_first_run_without_covers_is_a_hint_not_a_failure() {
-        // The single most important distinction in this function: someone who
-        // has done nothing wrong must not be shown a warning on their first
-        // start, or they will read it as the program being broken.
+    fn the_default_mode_uses_the_external_cover_fallback() {
         let (severity, line) = cover_status(CoverMode::Off, None);
         assert_eq!(severity, CoverStatus::Info, "line: {line}");
-        assert!(line.contains("COVER_MODE"), "line: {line}");
+        assert!(line.contains("MusicBrainz"), "line: {line}");
         assert!(!line.starts_with("Warning"), "line: {line}");
+
+        let (severity, line) = cover_status(CoverMode::Off, Some("https://covers.example.com"));
+        assert_eq!(severity, CoverStatus::Info, "line: {line}");
+        assert!(line.contains("ignored"), "line: {line}");
     }
 
     #[test]
-    fn covers_that_were_asked_for_but_cannot_work_warn() {
-        // Two ways to ask for covers and not get them — both must be
-        // unmissable, because both leave the operator expecting an image.
+    fn server_mode_without_a_public_origin_warns() {
         let (severity, line) = cover_status(CoverMode::Server, None);
         assert_eq!(severity, CoverStatus::Warning, "line: {line}");
         assert!(line.contains("NAVIDROME_PUBLIC_URL"), "line: {line}");
-
-        let (severity, line) = cover_status(CoverMode::Off, Some("https://covers.example.com"));
-        assert_eq!(severity, CoverStatus::Warning, "line: {line}");
-        assert!(line.contains("COVER_MODE"), "line: {line}");
     }
 
     #[test]
