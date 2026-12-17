@@ -632,9 +632,12 @@ fn fetch_musicbrainz_cover(
         escape_lucene_phrase(track.artist.trim())
     );
 
+    let search_url = format!(
+        "https://musicbrainz.org/ws/2/release-group/?query={}&fmt=json&limit=1",
+        encode_query(&query)
+    );
     let response = client
-        .get("https://musicbrainz.org/ws/2/release-group/")
-        .query(&[("query", query.as_str()), ("fmt", "json"), ("limit", "1")])
+        .get(&search_url)
         .send()
         .map_err(|e| format!("MusicBrainz request failed: {}", e.without_url()))?;
 
